@@ -127,7 +127,7 @@ func (a *app) summarize(ctx context.Context, messages []any) (string, error) {
 		"reasoning_effort": "high",
 	}
 	body, _ := json.Marshal(payload)
-	baseURL, apiKey := a.selectChannel(allowedModel)
+	baseURL, apiKey, _ := a.selectChannel(allowedModel)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return "", err

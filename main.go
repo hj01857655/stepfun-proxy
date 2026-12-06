@@ -316,7 +316,7 @@ func (a *app) proxy(w http.ResponseWriter, r *http.Request, upstreamPath string)
 		useCache = a.cache != nil && !payload.Stream
 	}
 
-	baseURL, apiKey := a.selectChannel(requestModel)
+	baseURL, apiKey, sourceID := a.selectChannel(requestModel)
 	if baseURL == "" || apiKey == "" {
 		apiError(w, http.StatusBadRequest, fmt.Sprintf("No available upstream for model %q", requestModel), "invalid_request_error")
 		return http.StatusBadRequest
@@ -417,6 +417,8 @@ func (a *app) proxy(w http.ResponseWriter, r *http.Request, upstreamPath string)
 			w.Header().Set("X-Cache", "MISS")
 			w.WriteHeader(response.StatusCode)
 			_, _ = w.Write(data)
+			inputTokens, outputTokens := extractUsage(data)
+			a.recordUsage(sourceID, inputTokens, outputTokens, response.StatusCode >= 400)
 			return response.StatusCode
 		}
 	}
@@ -432,11 +434,14 @@ func (a *app) proxy(w http.ResponseWriter, r *http.Request, upstreamPath string)
 		flusher.Flush()
 	}
 	writer := &flushWriter{Writer: w, flusher: flusher, enabled: canFlush}
+	tracker := &usageTracker{writer: writer, limit: 8 << 20}
 	if upstreamPath == "/responses" && a.responseHistory != nil {
-		streamWithHistory(response, writer, responseInput, a.responseHistory)
+		streamWithHistory(response, tracker, responseInput, a.responseHistory)
 	} else {
-		_, _ = io.Copy(writer, response.Body)
+		_, _ = io.Copy(tracker, response.Body)
 	}
+	inputTokens, outputTokens := tracker.extract()
+	a.recordUsage(sourceID, inputTokens, outputTokens, response.StatusCode >= 400)
 	return response.StatusCode
 }
 

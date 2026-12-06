@@ -45,15 +45,27 @@ type accessToken struct {
 
 type adminState struct {
 	mu       sync.RWMutex
-	Accounts []account     `json:"accounts"`
-	Channels []channel     `json:"channels"`
-	Tokens   []accessToken `json:"tokens"`
+	Accounts []account              `json:"accounts"`
+	Channels []channel              `json:"channels"`
+	Tokens   []accessToken          `json:"tokens"`
+	Usage    map[string]*usageStats `json:"usage"`
+}
+
+type usageStats struct {
+	Requests     int64  `json:"requests"`
+	Errors       int64  `json:"errors"`
+	InputTokens  int64  `json:"inputTokens"`
+	OutputTokens int64  `json:"outputTokens"`
+	LastUsedAt   string `json:"lastUsedAt"`
 }
 
 func newAdminState() *adminState {
 	state := &adminState{}
 	if data, err := os.ReadFile(adminFile); err == nil {
 		_ = json.Unmarshal(data, state)
+	}
+	if state.Usage == nil {
+		state.Usage = make(map[string]*usageStats)
 	}
 	changed := false
 	for i := range state.Channels {
@@ -144,7 +156,7 @@ func (a *app) authorized(r *http.Request) bool {
 	return false
 }
 
-func (a *app) selectChannel(model string) (string, string) {
+func (a *app) selectChannel(model string) (string, string, string) {
 	if a.admin != nil {
 		a.admin.mu.RLock()
 		var channels []channel
@@ -163,14 +175,51 @@ func (a *app) selectChannel(model string) (string, string) {
 		cursor := int(a.channelCursor.Add(1) - 1)
 		if len(channels) > 0 {
 			item := channels[cursor%len(channels)]
-			return strings.TrimRight(item.BaseURL, "/"), item.APIKey
+			return strings.TrimRight(item.BaseURL, "/"), item.APIKey, "channel:" + item.ID
 		}
-		if len(accounts) > 0 && strings.HasPrefix(model, "step-") {
+		if len(accounts) > 0 {
 			item := accounts[cursor%len(accounts)]
-			return a.cfg.baseURL, item.APIKey
+			return a.cfg.baseURL, item.APIKey, "account:" + item.ID
 		}
 	}
-	return a.cfg.baseURL, a.cfg.apiKey
+	return a.cfg.baseURL, a.cfg.apiKey, "default"
+}
+
+func (a *app) usageSnapshot() map[string]usageStats {
+	result := make(map[string]usageStats)
+	if a.admin == nil {
+		return result
+	}
+	a.admin.mu.RLock()
+	defer a.admin.mu.RUnlock()
+	for key, item := range a.admin.Usage {
+		result[key] = *item
+	}
+	return result
+}
+
+func (a *app) recordUsage(source string, inputTokens, outputTokens int64, failed bool) {
+	if a.admin == nil || source == "" {
+		return
+	}
+	a.admin.mu.Lock()
+	defer a.admin.mu.Unlock()
+	if a.admin.Usage == nil {
+		a.admin.Usage = make(map[string]*usageStats)
+	}
+	item := a.admin.Usage[source]
+	if item == nil {
+		item = &usageStats{}
+		a.admin.Usage[source] = item
+	}
+	item.Requests++
+	if failed {
+		item.Errors++
+	}
+	item.InputTokens += inputTokens
+	item.OutputTokens += outputTokens
+	item.LastUsedAt = time.Now().Format(time.RFC3339)
+	_ = a.admin.saveLocked()
 }
 
 func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) int {
@@ -209,7 +258,7 @@ func (a *app) handleAccounts(w http.ResponseWriter, r *http.Request, id string) 
 		for i := range items {
 			items[i].APIKey = ""
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "usage": a.usageSnapshot()})
 		return http.StatusOK
 	}
 	if r.Method == http.MethodPost && id == "" {
@@ -296,7 +345,7 @@ func (a *app) handleChannels(w http.ResponseWriter, r *http.Request, id string) 
 		for i := range items {
 			items[i].APIKey = ""
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "usage": a.usageSnapshot()})
 		return http.StatusOK
 	}
 	if r.Method == http.MethodPost && id == "" {
@@ -376,7 +425,7 @@ func (a *app) handleTokens(w http.ResponseWriter, r *http.Request, id string) in
 		a.admin.mu.RLock()
 		items := append([]accessToken(nil), a.admin.Tokens...)
 		a.admin.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "usage": a.usageSnapshot()})
 		return http.StatusOK
 	}
 	if r.Method == http.MethodPost && id == "" {

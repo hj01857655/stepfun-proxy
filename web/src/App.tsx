@@ -14,6 +14,7 @@ type Page = 'overview' | 'accounts' | 'channels' | 'keys' | 'logs' | 'connect' |
 type LogItem = { time: string; method: string; path: string; status: number; durationMs: number }
 type Endpoint = { method: string; path: string; protocol: string; stream: boolean }
 type Account = { id: string; name: string; profile: string; enabled: boolean; createdAt: string }
+type Usage = { requests: number; errors: number; inputTokens: number; outputTokens: number; lastUsedAt: string }
 type Channel = { id: string; name: string; baseUrl: string; enabled: boolean; createdAt: string }
 type ClientKey = { id: string; name: string; prefix: string; enabled: boolean; createdAt: string; lastUsedAt?: string }
 
@@ -52,6 +53,7 @@ export default function App() {
   const [endpoints, setEndpoints] = useState<Endpoint[]>([])
   const [logFilter, setLogFilter] = useState('')
   const [accounts, setAccounts] = useState<Account[]>([])
+  const [usage, setUsage] = useState<Record<string, Usage>>({})
   const [channels, setChannels] = useState<Channel[]>([])
   const [keys, setKeys] = useState<ClientKey[]>([])
   const [accountForm, setAccountForm] = useState({ name: '', profile: 'platform_cn', apiKey: '' })
@@ -81,7 +83,7 @@ export default function App() {
       if (reportRes.ok) setReport(await reportRes.json()); else setReport(null)
       if (logsRes.ok) setLogs((await logsRes.json()).items || []); else setLogs([])
       if (endpointsRes.ok) setEndpoints((await endpointsRes.json()).items || []); else setEndpoints([])
-      if (accountsRes.ok) setAccounts((await accountsRes.json()).items || []); else setAccounts([])
+      if (accountsRes.ok) { const data = await accountsRes.json(); setAccounts(data.items || []); setUsage(data.usage || {}) } else { setAccounts([]); setUsage({}) }
       if (channelsRes.ok) setChannels((await channelsRes.json()).items || []); else setChannels([])
       if (keysRes.ok) setKeys((await keysRes.json()).items || []); else setKeys([])
       setUpdated(new Date())
@@ -136,7 +138,7 @@ export default function App() {
         <strong>{health?.ok ? '服务在线' : '服务不可达'}</strong>
         <dl><div><dt>监听地址</dt><dd>127.0.0.1:8787</dd></div><div><dt>模型</dt><dd>step-5</dd></div><div><dt>运行模式</dt><dd>本机代理</dd></div></dl>
       </div>
-      <button className="logout" onClick={() => { sessionStorage.removeItem('proxy-token'); setToken(''); setHealth(null); setStats(null); setConfig(null); setReport(null); setLogs([]); setEndpoints([]); setAccounts([]); setChannels([]); setKeys([]); setCreatedKey('') }}>退出本地会话</button>
+      <button className="logout" onClick={() => { sessionStorage.removeItem('proxy-token'); setToken(''); setHealth(null); setStats(null); setConfig(null); setReport(null); setLogs([]); setEndpoints([]); setAccounts([]); setUsage({}); setChannels([]); setKeys([]); setCreatedKey('') }}>退出本地会话</button>
     </aside>
 
     <main className="main">
@@ -191,7 +193,7 @@ export default function App() {
           <input required type="password" placeholder="API Key / 订阅 Key" value={accountForm.apiKey} onChange={event => setAccountForm({ ...accountForm, apiKey: event.target.value })} />
           <button className="primary" type="submit">添加账号</button>
         </form>
-        <div className="table-wrap"><table><thead><tr><th>名称</th><th>Profile</th><th>状态</th><th>创建时间</th><th className="num">操作</th></tr></thead><tbody>{accounts.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td><td><code>{item.profile}</code></td><td><span className={item.enabled ? 'state on' : 'state off'}>{item.enabled ? '启用' : '停用'}</span></td><td className="muted-cell">{new Date(item.createdAt).toLocaleDateString('zh-CN')}</td><td className="num"><button className="table-action" onClick={async () => { await mutate(`/api/admin/accounts/${item.id}`, 'PATCH', { enabled: !item.enabled }); await load() }}>{item.enabled ? '停用' : '启用'}</button><button className="table-action danger" onClick={async () => { if (confirm(`删除账号 ${item.name}？关联渠道将移除该账号。`)) { await mutate(`/api/admin/accounts/${item.id}`, 'DELETE'); await load() } }}>删除</button></td></tr>)}</tbody></table></div>
+        <div className="table-wrap"><table><thead><tr><th>名称</th><th>Profile</th><th>状态</th><th>用量</th><th>创建时间</th><th className="num">操作</th></tr></thead><tbody>{accounts.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td><td><code>{item.profile}</code></td><td><span className={item.enabled ? 'state on' : 'state off'}>{item.enabled ? '启用' : '停用'}</span></td><td className="usage-cell"><span>{usage['account:' + item.id]?.requests ?? 0} 次</span><small>入 {usage['account:' + item.id]?.inputTokens ?? 0} / 出 {usage['account:' + item.id]?.outputTokens ?? 0}</small></td><td className="muted-cell">{new Date(item.createdAt).toLocaleDateString('zh-CN')}</td><td className="num"><button className="table-action" onClick={async () => { await mutate(`/api/admin/accounts/${item.id}`, 'PATCH', { enabled: !item.enabled }); await load() }}>{item.enabled ? '停用' : '启用'}</button><button className="table-action danger" onClick={async () => { if (confirm(`删除账号 ${item.name}？关联渠道将移除该账号。`)) { await mutate(`/api/admin/accounts/${item.id}`, 'DELETE'); await load() } }}>删除</button></td></tr>)}</tbody></table></div>
         {accounts.length === 0 && <p className="empty">暂无账号。默认账号来自环境变量或 data/api-key.txt。</p>}
       </section>}
 
@@ -203,7 +205,7 @@ export default function App() {
           <input required type="password" placeholder="中转站 API Key" value={channelForm.apiKey} onChange={event => setChannelForm({ ...channelForm, apiKey: event.target.value })} />
           <button className="primary" type="submit">添加渠道</button>
         </form>
-        <div className="table-wrap"><table><thead><tr><th>名称</th><th>Base URL</th><th>状态</th><th>创建时间</th><th className="num">操作</th></tr></thead><tbody>{channels.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td><td><code>{item.baseUrl}</code></td><td><span className={item.enabled ? 'state on' : 'state off'}>{item.enabled ? '启用' : '停用'}</span></td><td className="muted-cell">{new Date(item.createdAt).toLocaleDateString('zh-CN')}</td><td className="num"><button className="table-action" onClick={async () => { await mutate(`/api/admin/channels/${item.id}`, 'PATCH', { enabled: !item.enabled }); await load() }}>{item.enabled ? '停用' : '启用'}</button><button className="table-action danger" onClick={async () => { if (confirm(`删除渠道 ${item.name}？`)) { await mutate(`/api/admin/channels/${item.id}`, 'DELETE'); await load() } }}>删除</button></td></tr>)}</tbody></table></div>
+        <div className="table-wrap"><table><thead><tr><th>名称</th><th>Base URL</th><th>状态</th><th>用量</th><th>创建时间</th><th className="num">操作</th></tr></thead><tbody>{channels.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td><td><code>{item.baseUrl}</code></td><td><span className={item.enabled ? 'state on' : 'state off'}>{item.enabled ? '启用' : '停用'}</span></td><td className="usage-cell"><span>{usage['channel:' + item.id]?.requests ?? 0} 次</span><small>入 {usage['channel:' + item.id]?.inputTokens ?? 0} / 出 {usage['channel:' + item.id]?.outputTokens ?? 0}</small></td><td className="muted-cell">{new Date(item.createdAt).toLocaleDateString('zh-CN')}</td><td className="num"><button className="table-action" onClick={async () => { await mutate(`/api/admin/channels/${item.id}`, 'PATCH', { enabled: !item.enabled }); await load() }}>{item.enabled ? '停用' : '启用'}</button><button className="table-action danger" onClick={async () => { if (confirm(`删除渠道 ${item.name}？`)) { await mutate(`/api/admin/channels/${item.id}`, 'DELETE'); await load() } }}>删除</button></td></tr>)}</tbody></table></div>
         {channels.length === 0 && <p className="empty">暂无自定义渠道，请求使用环境变量或 api-key.txt 中的默认上游。</p>}
       </section>}
 
