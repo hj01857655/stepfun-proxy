@@ -64,6 +64,11 @@ type app struct {
 	requestLogs         []requestLog
 	admin               *adminState
 	channelCursor       atomic.Uint64
+	// quotaMu 串行化额度查询，避免同一个 Key 被并发重复查询。
+	quotaMu sync.Mutex
+	// quotaEndpoints 默认指向 Step 官方额度接口；测试会替换。
+	quotaEndpoints func(profile string) (accounts, usage string)
+	quotaRefresh   time.Duration
 }
 
 type requestLog struct {
@@ -205,6 +210,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"contextMaxTokens": a.contextMaxTokens, "contextKeepMessages": a.contextKeepMessages,
 			"responseHistory": a.responseHistory != nil,
 			"reasoningEffort": a.reasoningEffort, "thinking": a.thinking,
+			"quotaRefreshSeconds": int(a.quotaRefresh / time.Second),
 		})
 		return
 	}
@@ -518,6 +524,11 @@ func main() {
 	if strings.EqualFold(envOr("STEPFUN_RESPONSE_HISTORY", "true"), "false") {
 		historyTTL = 0
 	}
+	// 额度刷新间隔；0、false 或非法值都表示关闭定时刷新，只保留手动查询。
+	quotaRefresh, _ := time.ParseDuration(envOr("STEPFUN_QUOTA_REFRESH", "5m"))
+	if quotaRefresh > 0 && quotaRefresh < 30*time.Second {
+		quotaRefresh = 30 * time.Second
+	}
 	proxyApp := &app{
 		cfg: cfg, cache: newResponseCache(cacheTTL, cacheEntries, cacheBytes*1024*1024),
 		reasoningEffort:     strings.ToLower(strings.TrimSpace(envOr("STEPFUN_REASONING_EFFORT", ""))),
@@ -529,6 +540,7 @@ func main() {
 		summaryTokens:       summaryTokens,
 		responseHistory:     newResponseHistory(historyTTL, historyEntries),
 		admin:               newAdminState(),
+		quotaRefresh:        quotaRefresh,
 	}
 	server := &http.Server{
 		Addr:              host + ":" + port,
@@ -539,6 +551,11 @@ func main() {
 	log.Printf("StepFun local proxy listening on http://%s:%s", host, port)
 	log.Printf("Upstream: %s", cfg.baseURL)
 	log.Printf("Local token file: %s", filepath.Clean(tokenFile))
+	quotaCtx, quotaCancel := context.WithCancel(context.Background())
+	defer quotaCancel()
+	if quotaRefresh > 0 {
+		go proxyApp.runQuotaRefresh(quotaCtx, quotaRefresh)
+	}
 	stop, stopCancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stopCancel()
 	go func() {

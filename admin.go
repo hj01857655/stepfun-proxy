@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,12 +17,13 @@ import (
 const adminFile = "data/admin.json"
 
 type account struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Profile   string `json:"profile"`
-	APIKey    string `json:"apiKey,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	CreatedAt string `json:"createdAt"`
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Profile   string        `json:"profile"`
+	APIKey    string        `json:"apiKey,omitempty"`
+	Enabled   bool          `json:"enabled"`
+	CreatedAt string        `json:"createdAt"`
+	Quota     *accountQuota `json:"quota,omitempty"`
 }
 
 type channel struct {
@@ -44,11 +46,15 @@ type accessToken struct {
 }
 
 type adminState struct {
-	mu       sync.RWMutex
-	Accounts []account              `json:"accounts"`
-	Channels []channel              `json:"channels"`
-	Tokens   []accessToken          `json:"tokens"`
-	Usage    map[string]*usageStats `json:"usage"`
+	mu           sync.RWMutex
+	Accounts     []account              `json:"accounts"`
+	Channels     []channel              `json:"channels"`
+	Tokens       []accessToken          `json:"tokens"`
+	Usage        map[string]*usageStats `json:"usage"`
+	DefaultQuota *accountQuota          `json:"defaultQuota,omitempty"`
+
+	// file 是持久化路径，仅进程内使用；测试会指向临时目录。
+	file string
 }
 
 type usageStats struct {
@@ -60,8 +66,8 @@ type usageStats struct {
 }
 
 func newAdminState() *adminState {
-	state := &adminState{}
-	if data, err := os.ReadFile(adminFile); err == nil {
+	state := &adminState{file: adminFile}
+	if data, err := os.ReadFile(state.filePath()); err == nil {
 		_ = json.Unmarshal(data, state)
 	}
 	if state.Usage == nil {
@@ -111,19 +117,28 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// filePath 让测试把状态写到临时目录；零值结构体仍回落到正式文件。
+func (s *adminState) filePath() string {
+	if s.file != "" {
+		return s.file
+	}
+	return adminFile
+}
+
 func (s *adminState) saveLocked() error {
-	if err := os.MkdirAll(dataDir, 0700); err != nil {
+	path := s.filePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	temp := adminFile + ".tmp"
+	temp := path + ".tmp"
 	if err := os.WriteFile(temp, data, 0600); err != nil {
 		return err
 	}
-	return os.Rename(temp, adminFile)
+	return os.Rename(temp, path)
 }
 
 func validBaseURL(raw string) bool {
@@ -156,21 +171,26 @@ func (a *app) authorized(r *http.Request) bool {
 	return false
 }
 
+// enabledUpstreams 返回可承接请求的渠道与账号，调用方需持有读锁或写锁。
+// 默认 Key 的「使用中」状态与它共用同一口径。
+func (s *adminState) enabledUpstreamsLocked() (channels []channel, accounts []account) {
+	for _, item := range s.Channels {
+		if item.Enabled && item.APIKey != "" {
+			channels = append(channels, item)
+		}
+	}
+	for _, item := range s.Accounts {
+		if item.Enabled && item.APIKey != "" {
+			accounts = append(accounts, item)
+		}
+	}
+	return channels, accounts
+}
+
 func (a *app) selectChannel(model string) (string, string, string) {
 	if a.admin != nil {
 		a.admin.mu.RLock()
-		var channels []channel
-		for _, item := range a.admin.Channels {
-			if item.Enabled && item.APIKey != "" {
-				channels = append(channels, item)
-			}
-		}
-		var accounts []account
-		for _, item := range a.admin.Accounts {
-			if item.Enabled && item.APIKey != "" {
-				accounts = append(accounts, item)
-			}
-		}
+		channels, accounts := a.admin.enabledUpstreamsLocked()
 		a.admin.mu.RUnlock()
 		cursor := int(a.channelCursor.Add(1) - 1)
 		if len(channels) > 0 {
@@ -222,6 +242,34 @@ func (a *app) recordUsage(source string, inputTokens, outputTokens int64, failed
 	_ = a.admin.saveLocked()
 }
 
+// defaultAccountView 描述默认 Key（环境变量或 data/api-key.txt）。它不属于账号列表，单独返回。
+type defaultAccountView struct {
+	Profile        string        `json:"profile"`
+	Configured     bool          `json:"configured"`
+	QuotaSupported bool          `json:"quotaSupported"`
+	InUse          bool          `json:"inUse"`
+	Quota          *accountQuota `json:"quota,omitempty"`
+}
+
+func (a *app) accountsResponse() map[string]any {
+	a.admin.mu.RLock()
+	items := make([]account, len(a.admin.Accounts))
+	copy(items, a.admin.Accounts)
+	channels, accounts := a.admin.enabledUpstreamsLocked()
+	view := defaultAccountView{
+		Profile:        profileFromBaseURL(a.cfg.baseURL),
+		Configured:     a.cfg.apiKey != "",
+		QuotaSupported: officialStepAPI(a.cfg.baseURL),
+		InUse:          len(channels) == 0 && len(accounts) == 0,
+		Quota:          a.admin.DefaultQuota,
+	}
+	a.admin.mu.RUnlock()
+	for i := range items {
+		items[i].APIKey = ""
+	}
+	return map[string]any{"items": items, "usage": a.usageSnapshot(), "default": view}
+}
+
 func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) int {
 	if !a.authorized(r) {
 		apiError(w, http.StatusUnauthorized, "Invalid local access token", "authentication_error")
@@ -237,7 +285,13 @@ func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) int {
 	if len(parts) > 3 {
 		id = parts[3]
 	}
+	if resource == "quota" {
+		return a.handleQuota(w, r, id)
+	}
 	if resource == "accounts" {
+		if len(parts) > 4 && parts[4] == "quota" {
+			return a.handleQuota(w, r, id)
+		}
 		return a.handleAccounts(w, r, id)
 	}
 	if resource == "channels" {
@@ -252,13 +306,7 @@ func (a *app) handleAdmin(w http.ResponseWriter, r *http.Request) int {
 
 func (a *app) handleAccounts(w http.ResponseWriter, r *http.Request, id string) int {
 	if r.Method == http.MethodGet && id == "" {
-		a.admin.mu.RLock()
-		items := append([]account(nil), a.admin.Accounts...)
-		a.admin.mu.RUnlock()
-		for i := range items {
-			items[i].APIKey = ""
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items, "usage": a.usageSnapshot()})
+		writeJSON(w, http.StatusOK, a.accountsResponse())
 		return http.StatusOK
 	}
 	if r.Method == http.MethodPost && id == "" {

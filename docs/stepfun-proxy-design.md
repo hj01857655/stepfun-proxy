@@ -140,7 +140,12 @@ GET {origin}/v1/models/{model_id}
 #### 用量与额度
 
 - 代理按账号和渠道记录请求数、错误数、输入 Token、输出 Token 和最近使用时间，数据来自真实响应中的 `usage` 字段，持久化在 `data/admin.json`。
-- 订阅额度、套餐余额和活动额度属于 Step Dashboard，需要 Oasis 登录会话 Token，API Key 无法查询。当前账号模型只保存 API Key，因此不展示远程额度；接入登录会话凭据后再实现远程额度同步。
+- 账号余额和套餐额度用账号自己的 API Key 查询两个 Step 接口，不需要登录态：
+  - `GET https://api.stepfun.com/v1/accounts`：按量余额，返回 `balance`、`total_cash_balance`、`total_voucher_balance`，单位元。
+  - `GET https://api.stepfun.com/step_plan/v1/usage`：套餐额度快照。`plan.family` 取 `none` / `coding` / `token`；`coding` 带 `five_hour` 与 `weekly` 两个窗口（`used_percent`、`resets_at_ms`），`token` 带 `credit_buckets[]`（`type` 为 `subscription` 或 `topup`，`total`、`remaining` 是数字字符串）。字段结构取自官方客户端的 `decodePlanUsage`。
+  - 国外账号按 Profile 把域名换成 `api.stepfun.ai`，这一分支没有实测过；中转站的 Key 不查询。
+- 代理在启动时和每个刷新间隔（默认 5 分钟）查询全部账号与默认 Key，余额与套餐各自成败，失败原因保存在快照里展示；快照持久化在 `data/admin.json`。
+- 活动赠送额度（`ListMyCreditGrants`）和更细的限流窗口（`QueryStepPlanRateLimit`）只在 Step Dashboard 上，需要 Oasis 登录会话，API Key 查不到，当前未接入。
 
 #### 当前实现边界
 

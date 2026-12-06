@@ -4,7 +4,7 @@
 
 ## 渠道与客户端密钥
 
-控制台支持多个 Step 官方账号、多个中转站渠道和多个本地客户端密钥。账号与渠道相互独立：启用的中转站渠道优先，否则使用官方账号池。代理按账号和渠道记录请求数、错误数、输入/输出 Token 和最近使用时间；订阅余额和套餐额度需要 Oasis 登录会话，当前不查询。渠道按轮询方式选择，停用渠道不参与请求；客户端密钥只保存 SHA-256 哈希，明文仅在创建时返回一次。管理数据持久化在 `data/admin.json`，该文件包含上游 API Key，已由 `.gitignore` 排除，不应分享或提交。
+控制台支持多个 Step 官方账号、多个中转站渠道和多个本地客户端密钥。账号与渠道相互独立：启用的中转站渠道优先，否则使用官方账号池。代理按账号和渠道记录请求数、错误数、输入/输出 Token 和最近使用时间。账号余额和套餐额度用账号自己的 API Key 查询 Step 的 `GET /v1/accounts` 和 `GET /step_plan/v1/usage`，启动时和每 5 分钟自动刷新，也可在控制台手动刷新；默认 Key 的额度固定显示在账号列表第一行。渠道按轮询方式选择，停用渠道不参与请求；客户端密钥只保存 SHA-256 哈希，明文仅在创建时返回一次。管理数据持久化在 `data/admin.json`，该文件包含上游 API Key，已由 `.gitignore` 排除，不应分享或提交。
 
 相关接口：
 
@@ -15,13 +15,15 @@ GET/POST       /api/admin/channels
 PATCH/DELETE   /api/admin/channels/{id}
 GET/POST       /api/admin/tokens
 PATCH/DELETE   /api/admin/tokens/{id}
+POST            /api/admin/quota                刷新全部账号与默认 Key 的额度
+POST            /api/admin/accounts/{id}/quota  刷新单个账号的额度
 GET            /api/logs
 GET            /api/endpoints
 ```
 
 ## 管理页面
 
-Go 代理内置 React 管理控制台，访问 `http://127.0.0.1:8787/ui`。页面包含运行概览、请求日志、接入配置、系统设置四个模块，展示真实运行指标、缓存命中率、最近 200 条请求日志、端点状态、协议检查报告和客户端接入信息。本地 Token 仅保存在浏览器当前会话，不写入本地存储。
+Go 代理内置 React 管理控制台，访问 `http://127.0.0.1:8787/ui`。页面包含运行概览、请求日志、接入配置、系统设置四个模块，展示真实运行指标、缓存命中率、最近 200 条请求日志、端点状态、协议检查报告和客户端接入信息。本地 Token 仅保存在浏览器当前会话，不写入本地存储。账号管理页展示默认 Key 和每个账号的余额、套餐额度与 Token 用量；余额与套餐额度来自 Step 的额度接口，查询失败时单元格直接显示原因。
 
 前端开发与构建：
 
@@ -167,6 +169,7 @@ STEPFUN_CONTEXT_SUMMARY_TOKENS 默认 1024，摘要最大 Token
 STEPFUN_RESPONSE_HISTORY 默认 true，false 关闭 Responses 历史重放
 STEPFUN_RESPONSE_HISTORY_TTL 默认 1h
 STEPFUN_RESPONSE_HISTORY_ENTRIES 默认 256
+STEPFUN_QUOTA_REFRESH 默认 5m，余额与套餐额度的自动刷新间隔，0 或 false 关闭
 ```
 
 推理配置默认留空，不修改客户端请求。`STEPFUN_REASONING_EFFORT=high` 和 `low` 实测均使 Chat 与 Responses 的 `reasoning_tokens` 降为 0；不设置时保留上游默认推理输出。强度字段对推理量的调节目前表现为上游开关行为，尚未细分各档位效果。Anthropic `thinking=enabled` 会返回 thinking 块，但当前上游对 `thinking=disabled` 未生效，仍可能返回 thinking 块。
