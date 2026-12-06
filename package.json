@@ -1,0 +1,22 @@
+{
+  "name": "stepfun-local-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local OpenAI/Anthropic compatible proxy for StepFun API Key",
+  "scripts": {
+    "start": "stepfun-proxy.exe",
+    "check": "stepfun-proxy.exe --check",
+    "test": "go test ./...",
+    "test:protocol": "node test/protocol-check.mjs",
+    "ui:dev": "npm --prefix web run dev",
+    "ui:build": "npm --prefix web run build",
+    "test:real": "node test/real-smoke.js",
+    "test:reasoning-cache": "node test/reasoning-cache-check.mjs",
+    "test:context-compression": "node test/context-compression-check.mjs",
+    "test:prompt-cache-key": "node test/prompt-cache-key-check.mjs",
+    "test:previous-response-id": "node test/previous-response-id-check.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
