@@ -78,7 +78,13 @@ function compactCredit(value: string) {
   return value
 }
 
-function clock(ms: number) { return new Date(ms).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }
+// 写成「12月7日 03:09」：zh-CN 的数字格式会输出 01/06 这种分不清月日的形式。跨年的时间带上年份。
+function clock(ms: number) {
+  const date = new Date(ms)
+  const year = date.getFullYear() === new Date().getFullYear() ? '' : `${date.getFullYear()}年`
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${year}${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 
 // 代理的错误响应是 {"error":{"message":…}}，取 message 给人看；取不到时退回状态码。
 async function responseMessage(response: Response, fallback: string) {
@@ -284,14 +290,15 @@ export default function App() {
     } finally { setQuotaBusy(false) }
   }, [token, applyAccounts])
 
-  // 进入账号页时补查额度：从未查过的立即查，只是过期的遵守一分钟冷却。
+  // 进入账号页时补查额度：从未查过的马上补查但至少间隔 2 秒，只是过期的遵守一分钟冷却。
   useEffect(() => {
     if (page !== 'accounts' || !health) return
     const queryable = (row: DefaultAccount | Account) => 'configured' in row ? row.configured && row.quotaSupported : true
     const rows = [defaultAccount, ...accounts].filter((row): row is DefaultAccount | Account => !!row && queryable(row))
     const missing = rows.some(row => !row.quota)
     const stale = rows.some(row => Date.now() - Date.parse(row.quota?.fetchedAt ?? '') > 5 * 60_000)
-    if (missing || (stale && Date.now() - quotaAskedAt.current >= 60_000)) refreshQuota().catch(() => {})
+    const waited = Date.now() - quotaAskedAt.current
+    if ((missing && waited >= 2_000) || (stale && waited >= 60_000)) refreshQuota().catch(() => {})
   }, [page, health, accounts, defaultAccount, refreshQuota])
 
   const copy = async (label: string, value: string) => {
