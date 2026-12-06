@@ -10,7 +10,7 @@ System sans for UI; monospace only for endpoints, IDs, counts and code. Tabular 
 
 ## Structure
 
-Persistent narrow navigation on desktop, top bar on mobile. Overview opens with service health and four real counters. Protocol results use a scannable table. Client configuration uses copyable code blocks.
+Persistent narrow navigation on desktop, top bar on mobile. Overview opens with service health and four real counters. Protocol results use a scannable table. Client configuration uses copyable code blocks. Creating accounts, channels, and keys happens in the native `<dialog>`; deletions confirm there with focus on the safe action, and focus returns to the trigger on close.
 
 ## States
 
